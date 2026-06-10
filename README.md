@@ -41,19 +41,15 @@ open LMStudioStatus.xcodeproj
 
 Build and run the `LMStudioStatus` scheme. Add the widget from the macOS widget gallery after the app has launched once.
 
-## Package
+## Run Locally
 
-Create a local Release ZIP:
+For local development, you can build and launch the app with:
 
 ```zsh
-./scripts/package-release.sh
+./scripts/run-local.sh
 ```
 
-The package is written to:
-
-```text
-dist/LMStudioStatus-macOS.zip
-```
+This generates the Xcode project, builds the Debug app into `.build/local`, and opens the app. The widget can then be added from the macOS widget gallery.
 
 ## Signing Notes
 
@@ -62,7 +58,7 @@ The project currently uses automatic Apple Development signing with these bundle
 - `com.brainless.LMStudioStatus`
 - `com.brainless.LMStudioStatus.widget`
 
-For broad distribution outside your Mac, use a Developer ID distribution certificate and notarize the packaged app. The local development build is intended for your machine and may rely on the widget-container cache fallback when App Group provisioning is not available.
+This project is currently intended for local use and source sharing, not downloadable binary distribution. Before publishing a binary release or submitting to the Mac App Store, the signing, App Group provisioning, sandbox behavior, and distribution pipeline should be hardened.
 
 ## Runtime Behavior
 
