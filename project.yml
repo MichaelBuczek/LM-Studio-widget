@@ -1,0 +1,61 @@
+name: LMStudioStatus
+options:
+  minimumXcodeGenVersion: 2.38.0
+  postGenCommand: /bin/zsh scripts/normalize-xcode-capabilities.sh
+
+settings:
+  base:
+    SWIFT_VERSION: 5.10
+    MARKETING_VERSION: 1.0
+    CURRENT_PROJECT_VERSION: 1
+
+configs:
+  Debug: debug
+  Release: release
+
+targets:
+  LMStudioStatus:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: LMStudioStatus
+      - path: Shared
+    dependencies:
+      - target: LMStudioStatusWidgetExtension
+        embed: true
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups:
+          enabled: 1
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.brainless.LMStudioStatus
+        DEVELOPMENT_TEAM: F3UHSJSQQT
+        PRODUCT_NAME: LMStudioStatus
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: LMStudioStatus/LMStudioStatus.entitlements
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+
+  LMStudioStatusWidgetExtension:
+    type: app-extension
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: LMStudioStatusWidget
+      - path: Shared
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups:
+          enabled: 1
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.brainless.LMStudioStatus.widget
+        DEVELOPMENT_TEAM: F3UHSJSQQT
+        PRODUCT_NAME: LMStudioStatusWidgetExtension
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        INFOPLIST_FILE: LMStudioStatusWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LMStudioStatusWidget/LMStudioStatusWidget.entitlements

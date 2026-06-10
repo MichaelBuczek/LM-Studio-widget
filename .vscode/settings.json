@@ -1,0 +1,19 @@
+{
+  "chat.tools.terminal.autoApprove": {
+    "exit": true,
+    "/usr/libexec/PlistBuddy": true,
+    "/usr/bin/find": true,
+    "/usr/bin/assetutil": true,
+    "/usr/bin/grep": true,
+    "true": true,
+    "/usr/bin/pkill": true,
+    "/usr/bin/killall": true,
+    "/usr/bin/head": true,
+    "/usr/bin/open": true,
+    "/usr/bin/stat": true,
+    "/usr/bin/plutil": true,
+    "read": true,
+    "/usr/bin/strings": true,
+    "/bin/cat": true
+  }
+}
