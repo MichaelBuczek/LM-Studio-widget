@@ -10,96 +10,99 @@ struct ContentView: View {
 
         let dialSpacing = AppMetricDial.size / 6
 
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(nsImage: appIconImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 34, height: 34)
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Image(nsImage: appIconImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 34, height: 34)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
-                Circle()
-                    .fill(StatusPresentation.color(for: model?.status ?? "", reachable: snapshot.lmStudioReachable))
-                    .frame(width: 10, height: 10)
+                    Circle()
+                        .fill(StatusPresentation.color(for: model?.status ?? "", reachable: snapshot.lmStudioReachable))
+                        .frame(width: 10, height: 10)
 
-                Text("LM Studio Status")
-                    .font(.title3.bold())
-                Spacer()
-                Text(snapshot.updatedAt, style: .time)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if snapshot.lmStudioReachable, let model {
-                HStack(spacing: dialSpacing) {
-                    AppMetricDial(
-                        title: "Memory",
-                        valueText: memoryDialValue(from: snapshot.memory),
-                        detailText: memoryDialDetail(from: snapshot.memory),
-                        progress: memoryProgress(from: snapshot.memory),
-                        color: memoryDialColor(snapshot.memory)
-                    )
-
-                    AppMetricDial(
-                        title: "Context",
-                        valueText: contextDialValue(for: model),
-                        detailText: "\(formatCompact(model.contextLength)) / \(formatCompact(model.maxContextLength))",
-                        progress: contextProgress(for: model),
-                        color: contextDialColor(for: model)
-                    )
+                    Text("LM Studio Status")
+                        .font(.title3.bold())
+                    Spacer()
+                    Text(snapshot.updatedAt, style: .time)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, alignment: .center)
 
-                infoRow(label: "Model", value: model.displayName)
-                infoRow(label: "Status", value: StatusPresentation.label(for: model.status))
-                infoRow(label: "Queue", value: "\(model.queued)")
-                infoRow(label: "Parallel", value: "\(model.parallel)")
-                infoRow(label: "Prompt", value: promptProgressLabel(for: model))
-            } else if snapshot.lmStudioReachable {
-                HStack(spacing: dialSpacing) {
-                    AppMetricDial(
-                        title: "Memory",
-                        valueText: memoryDialValue(from: snapshot.memory),
-                        detailText: memoryDialDetail(from: snapshot.memory),
-                        progress: memoryProgress(from: snapshot.memory),
-                        color: memoryDialColor(snapshot.memory)
-                    )
+                if snapshot.lmStudioReachable, let model {
+                    HStack(spacing: dialSpacing) {
+                        AppMetricDial(
+                            title: "Memory",
+                            valueText: memoryDialValue(from: snapshot.memory),
+                            detailText: memoryDialDetail(from: snapshot.memory),
+                            progress: memoryProgress(from: snapshot.memory),
+                            color: memoryDialColor(snapshot.memory)
+                        )
 
-                    AppMetricDial(
-                        title: "Context",
-                        valueText: "--%",
-                        detailText: "No model",
-                        progress: 0,
-                        color: .gray
-                    )
+                        AppMetricDial(
+                            title: "Context",
+                            valueText: contextDialValue(for: model),
+                            detailText: "\(formatCompact(model.contextLength)) / \(formatCompact(model.maxContextLength))",
+                            progress: contextProgress(for: model),
+                            color: contextDialColor(for: model)
+                        )
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+
+                    infoRow(label: "Model", value: model.displayName)
+                    infoRow(label: "Status", value: StatusPresentation.label(for: model.status))
+                    infoRow(label: "Queue", value: "\(model.queued)")
+                    infoRow(label: "Parallel", value: "\(model.parallel)")
+                    infoRow(label: "Format", value: model.format?.uppercased() ?? "Unknown")
+                    infoRow(label: "Prompt", value: promptProgressLabel(for: model))
+                } else if snapshot.lmStudioReachable {
+                    HStack(spacing: dialSpacing) {
+                        AppMetricDial(
+                            title: "Memory",
+                            valueText: memoryDialValue(from: snapshot.memory),
+                            detailText: memoryDialDetail(from: snapshot.memory),
+                            progress: memoryProgress(from: snapshot.memory),
+                            color: memoryDialColor(snapshot.memory)
+                        )
+
+                        AppMetricDial(
+                            title: "Context",
+                            valueText: "--%",
+                            detailText: "No model",
+                            progress: 0,
+                            color: .gray
+                        )
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+
+                    Text("LM Studio running")
+                        .font(.headline)
+                    Text("No model currently loaded")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("LM Studio unavailable")
+                        .font(.headline)
+                    Text(snapshot.error ?? "lms ps --json failed or returned invalid output.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, alignment: .center)
 
-                Text("LM Studio running")
-                    .font(.headline)
-                Text("No model currently loaded")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("LM Studio unavailable")
-                    .font(.headline)
-                Text(snapshot.error ?? "lms ps --json failed or returned invalid output.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
+                controlPanel(snapshot: snapshot, model: model)
 
-            Spacer()
-
-            HStack {
-                Button("Refresh now") {
-                    Task { await viewModel.refreshOnce() }
+                HStack {
+                    Button("Refresh now") {
+                        Task { await viewModel.refreshOnce() }
+                    }
+                    Text("Polling every 5 seconds while app is open")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Text("Polling every 5 seconds while app is open")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
+            .padding(18)
         }
-        .padding(18)
         .frame(minWidth: 312, minHeight: 300)
     }
 
@@ -117,7 +120,75 @@ struct ContentView: View {
         NSImage(named: "LMStudioWidget") ?? NSApplication.shared.applicationIconImage
     }
 
+    private func controlPanel(snapshot: LMStatusSnapshot, model: LMModelStatus?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+
+            Text("LM Studio Control")
+                .font(.headline)
+
+            ForEach(controlWarnings(snapshot: snapshot, model: model), id: \.self) { warning in
+                Text(warning)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                Button("Verify Setup") {
+                    Task { await viewModel.verifySetup() }
+                }
+
+                Button("Unload Duplicates") {
+                    Task { await viewModel.unloadDuplicateModelInstances() }
+                }
+                .disabled(viewModel.isControlRunning || duplicateInstanceCount(in: snapshot) == 0)
+
+                Button("Reset Qwen 64k", role: .destructive) {
+                    Task { await viewModel.resetQwen64k() }
+                }
+            }
+            .disabled(viewModel.isControlRunning)
+
+            if viewModel.isControlRunning {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            if let controlStatus = viewModel.controlStatus {
+                Text(controlStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func controlWarnings(snapshot: LMStatusSnapshot, model: LMModelStatus?) -> [String] {
+        var warnings: [String] = []
+
+        if duplicateInstanceCount(in: snapshot) > 0 {
+            warnings.append("Duplicate loaded instances detected.")
+        }
+
+        if let model, model.format?.lowercased() == "mlx", model.parallel > 1 {
+            warnings.append("MLX model with parallel \(model.parallel): use one request at a time for best stability.")
+        }
+
+        return warnings
+    }
+
+    private func duplicateInstanceCount(in snapshot: LMStatusSnapshot) -> Int {
+        Dictionary(grouping: snapshot.models, by: { $0.displayName })
+            .values
+            .map { max(0, $0.count - 1) }
+            .reduce(0, +)
+    }
+
     private func formatCompact(_ value: Int) -> String {
+        if value >= 1024, value.isMultiple(of: 1024) {
+            return "\(value / 1024)k"
+        }
         if value >= 1000 {
             return "\(value / 1000)k"
         }

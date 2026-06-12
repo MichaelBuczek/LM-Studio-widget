@@ -11,7 +11,7 @@ actor LMStatusCollector {
                 .filter { $0.type == "llm" }
                 .map { model in
                     LMModelStatus(
-                        modelKey: model.modelKey,
+                        modelKey: model.identifier ?? model.modelKey,
                         displayName: model.displayName,
                         status: model.status ?? "unknown",
                         queued: model.queued ?? 0,
@@ -19,6 +19,7 @@ actor LMStatusCollector {
                         maxContextLength: model.maxContextLength ?? 0,
                         parallel: model.parallel ?? 0,
                         promptProgressPercent: model.promptProgressPercent,
+                        format: model.format,
                         quantization: model.quantization?.name,
                         paramsString: model.paramsString,
                         trainedForToolUse: model.trainedForToolUse,
@@ -26,7 +27,14 @@ actor LMStatusCollector {
                     )
                 }
 
-            let primaryModel = models.first?.modelKey
+            let primaryModel = models
+                .sorted {
+                    if $0.contextLength != $1.contextLength {
+                        return $0.contextLength > $1.contextLength
+                    }
+                    return $0.maxContextLength > $1.maxContextLength
+                }
+                .first?.modelKey
 
             return LMStatusSnapshot(
                 updatedAt: Date(),
@@ -199,7 +207,9 @@ private extension LMStatusCollector {
     struct LMPSModel {
         let type: String
         let modelKey: String
+        let identifier: String?
         let displayName: String
+        let format: String?
         let paramsString: String?
         let quantization: Quantization?
         let contextLength: Int?
@@ -214,7 +224,9 @@ private extension LMStatusCollector {
         init(raw: [String: Any]) {
             type = raw.string("type") ?? ""
             modelKey = raw.string("modelKey") ?? raw.string("key") ?? "unknown"
+            identifier = raw.string("identifier")
             displayName = raw.string("displayName") ?? raw.string("display_name") ?? modelKey
+            format = raw.string("format")
             paramsString = raw.string("paramsString") ?? raw.string("params_string")
             contextLength = raw.int("contextLength") ?? raw.int("context_length")
             maxContextLength = raw.int("maxContextLength") ?? raw.int("max_context_length")

@@ -256,6 +256,7 @@ struct StatusCacheStore {
                     maxContextLength: $0["maxContextLength"] as? Int ?? 0,
                     parallel: $0["parallel"] as? Int ?? 0,
                     promptProgressPercent: $0["promptProgressPercent"] as? Int,
+                    format: $0["format"] as? String,
                     quantization: $0["quantization"] as? String,
                     paramsString: $0["paramsString"] as? String,
                     trainedForToolUse: $0["trainedForToolUse"] as? Bool,

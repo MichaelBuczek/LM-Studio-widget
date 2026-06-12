@@ -33,6 +33,7 @@ struct LMStatusSnapshot: Codable, Equatable {
                     maxContextLength: 262_144,
                     parallel: 4,
                     promptProgressPercent: 42,
+                    format: "mlx",
                     quantization: "4bit",
                     paramsString: "27B",
                     trainedForToolUse: true,
@@ -53,7 +54,7 @@ struct LMStatusSnapshot: Codable, Equatable {
     // Used to avoid unnecessary widget reload calls.
     var contentFingerprint: String {
         let modelPart = models.map {
-            "\($0.modelKey)|\($0.status)|\($0.queued)|\($0.contextLength)|\($0.maxContextLength)|\($0.parallel)|\($0.promptProgressPercent ?? -1)"
+            "\($0.modelKey)|\($0.status)|\($0.queued)|\($0.contextLength)|\($0.maxContextLength)|\($0.parallel)|\($0.promptProgressPercent ?? -1)|\($0.format ?? "")"
         }
             .joined(separator: ";")
         let memoryPart = "\(memory?.pressure ?? "")|\(memory?.freePercent ?? -1)"
@@ -70,6 +71,7 @@ struct LMModelStatus: Codable, Equatable {
     let maxContextLength: Int
     let parallel: Int
     let promptProgressPercent: Int?
+    let format: String?
     let quantization: String?
     let paramsString: String?
     let trainedForToolUse: Bool?
