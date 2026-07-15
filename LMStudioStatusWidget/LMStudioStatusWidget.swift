@@ -199,7 +199,7 @@ struct LMStudioStatusWidget: Widget {
     let displayName: String
 
     init() {
-        self.kind = "LMStudioStatusWidgetDebugV5"
+        self.kind = "LMStudioStatusWidget"
         self.displayName = "LM Studio Status"
     }
 
@@ -222,9 +222,5 @@ struct LMStudioStatusWidget: Widget {
 struct LMStudioStatusWidgetBundle: WidgetBundle {
     var body: some Widget {
         LMStudioStatusWidget(kind: "LMStudioStatusWidget", displayName: "LM Studio Status")
-        LMStudioStatusWidget(kind: "LMStudioStatusWidgetDebugV2", displayName: "LM Studio Status")
-        LMStudioStatusWidget(kind: "LMStudioStatusWidgetDebugV3", displayName: "LM Studio Status")
-        LMStudioStatusWidget(kind: "LMStudioStatusWidgetDebugV4", displayName: "LM Studio Status")
-        LMStudioStatusWidget(kind: "LMStudioStatusWidgetDebugV5", displayName: "LM Studio Status")
     }
 }
