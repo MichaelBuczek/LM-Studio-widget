@@ -1,11 +1,23 @@
 import Foundation
+import Darwin
 
 actor LMStatusCollector {
+    private let sshTarget: String?
+    private let commandRunner: (@Sendable (String, [String]) throws -> Data)?
+
+    init(sshTarget: String? = nil, commandRunner: (@Sendable (String, [String]) throws -> Data)? = nil) {
+        self.sshTarget = sshTarget
+        self.commandRunner = commandRunner
+    }
+
     func collect() async -> LMStatusSnapshot {
+        if let sshTarget, !Self.validSSHTarget(sshTarget) {
+            return .unavailable(error: "Invalid SSH host or alias")
+        }
+        let memory = collectMemoryStatus()
         do {
             let data = try runLMSPSJSON()
             let decoded = try decodeLMPSModels(from: data)
-            let memory = collectMemoryStatus()
 
             let models = decoded
                 .filter { $0.type == "llm" }
@@ -14,9 +26,9 @@ actor LMStatusCollector {
                         modelKey: model.identifier ?? model.modelKey,
                         displayName: model.displayName,
                         status: model.status ?? "unknown",
-                        queued: model.queued ?? 0,
-                        contextLength: model.contextLength ?? 0,
-                        maxContextLength: model.maxContextLength ?? 0,
+                        queued: model.queued,
+                        contextLength: model.contextLength,
+                        maxContextLength: model.maxContextLength,
                         parallel: model.parallel ?? 0,
                         promptProgressPercent: model.promptProgressPercent,
                         format: model.format,
@@ -29,10 +41,10 @@ actor LMStatusCollector {
 
             let primaryModel = models
                 .sorted {
-                    if $0.contextLength != $1.contextLength {
-                        return $0.contextLength > $1.contextLength
+                    if ($0.contextLength ?? 0) != ($1.contextLength ?? 0) {
+                        return ($0.contextLength ?? 0) > ($1.contextLength ?? 0)
                     }
-                    return $0.maxContextLength > $1.maxContextLength
+                    return ($0.maxContextLength ?? 0) > ($1.maxContextLength ?? 0)
                 }
                 .first?.modelKey
 
@@ -45,7 +57,10 @@ actor LMStatusCollector {
                 error: nil
             )
         } catch {
-            return LMStatusSnapshot.unavailable(error: error.localizedDescription)
+            return LMStatusSnapshot(
+                updatedAt: Date(), lmStudioReachable: false, models: [],
+                primaryModel: nil, memory: memory, error: error.localizedDescription
+            )
         }
     }
 
@@ -56,38 +71,70 @@ actor LMStatusCollector {
         return raw.map { LMPSModel(raw: $0) }
     }
 
-    private func runLMSPSJSON() throws -> Data {
-        let process = Process()
-        if let lmsPath = resolveLMSPath() {
-            process.executableURL = URL(fileURLWithPath: lmsPath)
-            process.arguments = ["ps", "--json"]
-        } else {
-            // Fallback for environments where lms is discoverable via PATH.
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["lms", "ps", "--json"]
-        }
+    static func validSSHTarget(_ target: String) -> Bool {
+        target.range(of: #"^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:@[A-Za-z0-9_][A-Za-z0-9_.-]*)?$"#,
+                     options: .regularExpression) != nil
+    }
 
-        let stdout = Pipe()
-        let stderr = Pipe()
+    private func runLMSPSJSON() throws -> Data {
+        if sshTarget != nil {
+            return try runRemote(#"if [ -x "$HOME/.lmstudio/bin/lms" ]; then exec "$HOME/.lmstudio/bin/lms" ps --json; elif [ -x /opt/homebrew/bin/lms ]; then exec /opt/homebrew/bin/lms ps --json; elif [ -x /usr/local/bin/lms ]; then exec /usr/local/bin/lms ps --json; else exec lms ps --json; fi"#)
+        }
+        if let lmsPath = resolveLMSPath() {
+            return try runProcess(lmsPath, ["ps", "--json"])
+        }
+        return try runProcess("/usr/bin/env", ["lms", "ps", "--json"])
+    }
+
+    private func runRemote(_ command: String) throws -> Data {
+        guard let sshTarget else { throw CollectorError.commandFailed("No SSH host") }
+        return try runProcess("/usr/bin/ssh", [
+            "-n", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "ConnectTimeout=3", "-o", "ClearAllForwardings=yes",
+            "-o", "ForwardAgent=no", "-o", "ForwardX11=no", sshTarget, command
+        ])
+    }
+
+    // Files avoid pipe-buffer deadlocks; a deadline covers hung commands.
+    private func runProcess(_ path: String, _ arguments: [String]) throws -> Data {
+        if let commandRunner { return try commandRunner(path, arguments) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outURL = directory.appendingPathComponent("stdout")
+        let errURL = directory.appendingPathComponent("stderr")
+        try Data().write(to: outURL)
+        try Data().write(to: errURL)
+        let stdout = try FileHandle(forWritingTo: outURL)
+        defer { try? stdout.close() }
+        let stderr = try FileHandle(forWritingTo: errURL)
+        defer { try? stderr.close() }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
         process.standardOutput = stdout
         process.standardError = stderr
-
+        process.standardInput = FileHandle.nullDevice
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
         try process.run()
-        process.waitUntilExit()
-
-        let outputData = stdout.fileHandleForReading.readDataToEndOfFile()
+        guard finished.wait(timeout: .now() + 4) == .success else {
+            if process.isRunning { process.terminate() }
+            if finished.wait(timeout: .now() + 0.5) == .timedOut, process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
+            throw CollectorError.commandFailed("Status command timed out")
+        }
 
         guard process.terminationStatus == 0 else {
-            let errorData = stderr.fileHandleForReading.readDataToEndOfFile()
-            let errorText = String(data: errorData, encoding: .utf8) ?? "lms command failed"
-            throw CollectorError.commandFailed(errorText.trimmingCharacters(in: .whitespacesAndNewlines))
+            let message = ((try? String(contentsOf: errURL, encoding: .utf8)) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw CollectorError.commandFailed(message.isEmpty ? "Status command failed" : String(message.prefix(300)))
         }
-
-        guard !outputData.isEmpty else {
-            throw CollectorError.emptyOutput
-        }
-
-        return outputData
+        let data = try Data(contentsOf: outURL)
+        guard !data.isEmpty else { throw CollectorError.emptyOutput }
+        return data
     }
 
     private func resolveLMSPath() -> String? {
@@ -121,31 +168,17 @@ actor LMStatusCollector {
     }
 
     private func collectMemoryStatus() -> MemoryStatus? {
-        let freePercent = runCommand("/usr/bin/memory_pressure")
-            .flatMap(parseFreePercent(from:))
-            ?? runCommand("/usr/bin/vm_stat").flatMap(parseFreePercentFromVMStat(from:))
-        let pressure = mapPressure(fromFreePercent: freePercent)
-        return MemoryStatus(pressure: pressure, freePercent: freePercent)
-    }
-
-    private func runCommand(_ path: String) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-
-        let stdout = Pipe()
-        process.standardOutput = stdout
-        process.standardError = Pipe()
-
-        do {
-            try process.run()
-        } catch {
+        let data: Data?
+        if sshTarget != nil {
+            data = try? runRemote("/usr/bin/memory_pressure")
+        } else {
+            data = try? runProcess("/usr/bin/memory_pressure", [])
+        }
+        guard let data, let text = String(data: data, encoding: .utf8),
+              let freePercent = parseFreePercent(from: text), (0...100).contains(freePercent) else {
             return nil
         }
-
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-
-        return String(data: stdout.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
+        return MemoryStatus(pressure: mapPressure(fromFreePercent: freePercent), freePercent: freePercent)
     }
 
     private func parseFreePercent(from text: String) -> Int? {
@@ -156,38 +189,6 @@ actor LMStatusCollector {
         let trimmed = suffix.drop { $0.isWhitespace }
         let digits = trimmed.prefix { $0.isNumber }
         return Int(digits)
-    }
-
-    private func parseFreePercentFromVMStat(from text: String) -> Int? {
-        let pageSize = parsePageSize(from: text) ?? 16_384
-        var pageCounts: [String: Int] = [:]
-
-        for line in text.split(separator: "\n") {
-            guard let separator = line.firstIndex(of: ":") else { continue }
-            let key = String(line[..<separator])
-            let valueText = line[line.index(after: separator)...]
-                .filter { $0.isNumber }
-            if let value = Int(valueText) {
-                pageCounts[key] = value
-            }
-        }
-
-        let freePages = (pageCounts["Pages free"] ?? 0) + (pageCounts["Pages speculative"] ?? 0)
-        let countedPages = pageCounts
-            .filter { $0.key.hasPrefix("Pages ") }
-            .map(\.value)
-            .reduce(0, +)
-        guard countedPages > 0, pageSize > 0 else { return nil }
-
-        return max(0, min(100, Int((Double(freePages) / Double(countedPages) * 100).rounded())))
-    }
-
-    private func parsePageSize(from text: String) -> Int? {
-        guard let line = text.split(separator: "\n").first(where: { $0.contains("page size of") }) else {
-            return nil
-        }
-        let digits = line.split(separator: " ").compactMap { Int($0) }
-        return digits.last
     }
 
     private func mapPressure(fromFreePercent freePercent: Int?) -> String {

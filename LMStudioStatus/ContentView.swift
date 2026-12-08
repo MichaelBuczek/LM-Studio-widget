@@ -3,107 +3,102 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var viewModel: StatusViewModel
+    @State private var sshInput = ""
 
     var body: some View {
         let snapshot = viewModel.snapshot
-        let model = snapshot.primaryModelStatus
-
-        let dialSpacing = AppMetricDial.size / 6
-
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
                     Image(nsImage: appIconImage)
-                        .resizable()
-                        .scaledToFit()
+                        .resizable().scaledToFit()
                         .frame(width: 34, height: 34)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-                    Circle()
-                        .fill(StatusPresentation.color(for: model?.status ?? "", reachable: snapshot.lmStudioReachable))
-                        .frame(width: 10, height: 10)
-
-                    Text("LM Studio Status")
-                        .font(.title3.bold())
-                    Spacer()
-                    Text(snapshot.updatedAt, style: .time)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text("LM Studio Status").font(.title3.bold())
                 }
 
-                if snapshot.lmStudioReachable, let model {
-                    HStack(spacing: dialSpacing) {
-                        AppMetricDial(
-                            title: "Memory",
-                            valueText: memoryDialValue(from: snapshot.memory),
-                            detailText: memoryDialDetail(from: snapshot.memory),
-                            progress: memoryProgress(from: snapshot.memory),
-                            color: memoryDialColor(snapshot.memory)
-                        )
-
-                        AppMetricDial(
-                            title: "Context",
-                            valueText: contextDialValue(for: model),
-                            detailText: "\(formatCompact(model.contextLength)) / \(formatCompact(model.maxContextLength))",
-                            progress: contextProgress(for: model),
-                            color: contextDialColor(for: model)
-                        )
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
-
-                    infoRow(label: "Model", value: model.displayName)
-                    infoRow(label: "Status", value: StatusPresentation.label(for: model.status))
-                    infoRow(label: "Queue", value: "\(model.queued)")
-                    infoRow(label: "Parallel", value: "\(model.parallel)")
-                    infoRow(label: "Format", value: model.format?.uppercased() ?? "Unknown")
-                    infoRow(label: "Prompt", value: promptProgressLabel(for: model))
-                } else if snapshot.lmStudioReachable {
-                    HStack(spacing: dialSpacing) {
-                        AppMetricDial(
-                            title: "Memory",
-                            valueText: memoryDialValue(from: snapshot.memory),
-                            detailText: memoryDialDetail(from: snapshot.memory),
-                            progress: memoryProgress(from: snapshot.memory),
-                            color: memoryDialColor(snapshot.memory)
-                        )
-
-                        AppMetricDial(
-                            title: "Context",
-                            valueText: "--%",
-                            detailText: "No model",
-                            progress: 0,
-                            color: .gray
-                        )
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
-
-                    Text("LM Studio running")
-                        .font(.headline)
-                    Text("No model currently loaded")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                hostPanel("128 GB MacBook Pro (local)", snapshot: snapshot)
+                Divider()
+                if let neural = viewModel.dashboard.neural {
+                    hostPanel("Neural MacBook", snapshot: neural)
                 } else {
-                    Text("LM Studio unavailable")
-                        .font(.headline)
-                    Text(snapshot.error ?? "lms ps --json failed or returned invalid output.")
-                        .font(.subheadline)
+                    Text("Neural MacBook").font(.headline)
+                    Text(viewModel.neuralTarget.isEmpty ? "Not configured" : "Waiting for status…")
                         .foregroundStyle(.secondary)
                 }
-
-                controlPanel(snapshot: snapshot, model: model)
-
                 HStack {
-                    Button("Refresh now") {
-                        Task { await viewModel.refreshOnce() }
+                    TextField("SSH alias or user@hostname", text: $sshInput)
+                        .onSubmit { Task { await viewModel.configureNeural(sshInput) } }
+                    Button("Apply") {
+                        Task { await viewModel.configureNeural(sshInput) }
                     }
-                    Text("Polling every 5 seconds while app is open")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                }
+                Text("Uses existing SSH access; leave blank to disable. Remote monitoring is read-only.")
+                    .font(.caption).foregroundStyle(.secondary)
+                controlPanel(snapshot: snapshot, model: snapshot.primaryModelStatus)
+                if let cacheError = viewModel.cacheError {
+                    Text(cacheError).font(.caption).foregroundStyle(.orange)
+                }
+                HStack {
+                    Button("Refresh now") { Task { await viewModel.refreshOnce() } }
+                    Text("Polls while app is open").font(.caption).foregroundStyle(.secondary)
                 }
             }
             .padding(18)
         }
+        .onAppear { sshInput = viewModel.neuralTarget }
         .frame(minWidth: 312, minHeight: 300)
+    }
+
+    private func hostPanel(_ name: String, snapshot: LMStatusSnapshot) -> some View {
+        let model = snapshot.primaryModelStatus
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Circle()
+                    .fill(StatusPresentation.color(for: model?.status ?? "", reachable: snapshot.lmStudioReachable))
+                    .frame(width: 10, height: 10)
+                Text(name).font(.headline)
+                Spacer()
+                Text(snapshot.updatedAt, style: .relative).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(spacing: AppMetricDial.size / 6) {
+                AppMetricDial(
+                    title: "Memory free",
+                    valueText: memoryDialValue(from: snapshot.memory),
+                    detailText: "Est. " + memoryDialDetail(from: snapshot.memory),
+                    progress: memoryProgress(from: snapshot.memory),
+                    color: memoryDialColor(snapshot.memory)
+                )
+                AppMetricDial(
+                    title: "Context allocation",
+                    valueText: model.map { contextDialValue(for: $0) } ?? "--%",
+                    detailText: model?.contextLabel ?? "No data",
+                    progress: model?.contextFraction ?? 0,
+                    color: model.map { contextDialColor(for: $0) } ?? .gray
+                )
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+
+            if snapshot.lmStudioReachable {
+                if snapshot.models.isEmpty {
+                    Text("LM Studio running • No model loaded").foregroundStyle(.secondary)
+                }
+                ForEach(snapshot.models.indices, id: \.self) { index in
+                    let model = snapshot.models[index]
+                    VStack(alignment: .leading, spacing: 4) {
+                        infoRow(label: "Model", value: model.displayName)
+                        infoRow(label: "Status", value: StatusPresentation.label(for: model.status))
+                        infoRow(label: "Queue", value: model.queueLabel)
+                        infoRow(label: "Context window", value: model.contextLabel)
+                        infoRow(label: "Parallel", value: "\(model.parallel)")
+                        infoRow(label: "Format", value: model.format?.uppercased() ?? "Unknown")
+                        infoRow(label: "Prompt", value: promptProgressLabel(for: model))
+                    }
+                }
+            } else {
+                Text("LM Studio unavailable").font(.headline)
+                Text(snapshot.error ?? "Status unavailable").font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func infoRow(label: String, value: String) -> some View {
@@ -124,7 +119,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
 
-            Text("LM Studio Control")
+            Text("LM Studio Control (local only)")
                 .font(.headline)
 
             ForEach(controlWarnings(snapshot: snapshot, model: model), id: \.self) { warning in
@@ -183,16 +178,6 @@ struct ContentView: View {
             .values
             .map { max(0, $0.count - 1) }
             .reduce(0, +)
-    }
-
-    private func formatCompact(_ value: Int) -> String {
-        if value >= 1024, value.isMultiple(of: 1024) {
-            return "\(value / 1024)k"
-        }
-        if value >= 1000 {
-            return "\(value / 1000)k"
-        }
-        return "\(value)"
     }
 
     private func promptProgressLabel(for model: LMModelStatus) -> String {
@@ -258,17 +243,14 @@ struct ContentView: View {
         return .gray
     }
 
-    private func contextProgress(for model: LMModelStatus) -> Double {
-        guard model.maxContextLength > 0 else { return 0 }
-        return Double(max(0, min(model.contextLength, model.maxContextLength))) / Double(model.maxContextLength)
-    }
-
     private func contextDialValue(for model: LMModelStatus) -> String {
-        "\(Int((contextProgress(for: model) * 100).rounded()))%"
+        guard let fraction = model.contextFraction else { return "--%" }
+        return "\(Int((fraction * 100).rounded()))%"
     }
 
     private func contextDialColor(for model: LMModelStatus) -> Color {
-        switch contextProgress(for: model) {
+        guard let fraction = model.contextFraction else { return .gray }
+        switch fraction {
         case 0.85...:
             return .red
         case 0.65...:

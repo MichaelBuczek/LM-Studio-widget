@@ -4,7 +4,7 @@ import OSLog
 
 struct LMStudioEntry: TimelineEntry {
     let date: Date
-    let snapshot: LMStatusSnapshot
+    let snapshot: LMStatusDashboard
     let diagnostics: StatusCacheDiagnostics
 }
 
@@ -22,21 +22,21 @@ struct LMStudioProvider: TimelineProvider {
 
     func getSnapshot(in context: Context, completion: @escaping (LMStudioEntry) -> Void) {
         let result = cacheStore.readWithDiagnostics()
-        let snapshot = result.snapshot ?? .placeholder
+        let snapshot = result.snapshot ?? .init(local: .unavailable(error: "No cached data"), neural: nil)
         completion(LMStudioEntry(date: Date(), snapshot: snapshot, diagnostics: result.diagnostics))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<LMStudioEntry>) -> Void) {
         let result = cacheStore.readWithDiagnostics()
-        let snapshot: LMStatusSnapshot
+        let snapshot: LMStatusDashboard
         let refreshDate: Date
 
         // Zero-byte file can occur briefly during file replacement; retry quickly.
         if result.snapshot == nil, result.diagnostics.fileExists, result.diagnostics.fileSize == 0 {
-            snapshot = .unavailable(error: "Cache temporarily empty")
+            snapshot = .init(local: .unavailable(error: "Cache temporarily empty"), neural: nil)
             refreshDate = Date().addingTimeInterval(2)
         } else {
-            snapshot = result.snapshot ?? .unavailable(error: result.diagnostics.error ?? "No cached data")
+            snapshot = result.snapshot ?? .init(local: .unavailable(error: result.diagnostics.error ?? "No cached data"), neural: nil)
             refreshDate = Date().addingTimeInterval(30)
         }
 
@@ -47,15 +47,63 @@ struct LMStudioProvider: TimelineProvider {
 }
 
 struct LMStudioStatusWidgetEntryView: View {
+    @Environment(\.widgetFamily) private var family
     var entry: LMStudioProvider.Entry
 
     var body: some View {
-        let snapshot = entry.snapshot
+        Group {
+            if family == .systemMedium {
+                HStack(alignment: .top, spacing: 12) {
+                    hostSummary("128 GB MacBook Pro", snapshot: entry.snapshot.local)
+                    Divider().overlay(.white.opacity(0.15))
+                    hostSummary("Neural MacBook", snapshot: entry.snapshot.neural)
+                }
+                .padding(8)
+            } else {
+                localDial
+            }
+        }
+        .containerBackground(Color.black, for: .widget)
+    }
+
+    private func hostSummary(_ name: String, snapshot: LMStatusSnapshot?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(name).font(.caption.bold()).foregroundStyle(.white).lineLimit(1)
+            if let snapshot {
+                if let model = snapshot.primaryModelStatus, snapshot.lmStudioReachable {
+                    Text(model.displayName).font(.caption.weight(.semibold)).lineLimit(2)
+                    Text(StatusPresentation.label(for: model.status)).font(.caption2)
+                    Text("Queue: \(model.queueLabel)").font(.caption2)
+                    Text("Window: \(model.contextLabel)").font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
+                    if snapshot.models.count > 1 {
+                        Text("+\(snapshot.models.count - 1) loaded").font(.caption2)
+                    }
+                } else {
+                    Text(snapshot.lmStudioReachable ? "No model" : "Unavailable").font(.caption)
+                }
+                Text("Mem: \(memoryLabel(snapshot.memory)) free").font(.caption2)
+                    .foregroundStyle(memoryDialColor(snapshot.memory))
+                HStack(spacing: 2) {
+                    Text("Sample:")
+                    Text(snapshot.updatedAt, style: .relative)
+                }
+                .font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Text(entry.snapshot.neuralTarget == nil ? "Not configured" : "Waiting for status")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var localDial: some View {
+        let snapshot = entry.snapshot.local
         let model = snapshot.primaryModelStatus
         let memProgress = Double(max(0, min(100, snapshot.memory?.freePercent ?? 0))) / 100.0
         let statusColor = StatusPresentation.color(for: model?.status ?? "", reachable: snapshot.lmStudioReachable)
 
-        GeometryReader { proxy in
+        return GeometryReader { proxy in
             let size = min(proxy.size.width, proxy.size.height)
             let stroke: CGFloat = size * 0.09
 
@@ -79,6 +127,10 @@ struct LMStudioStatusWidgetEntryView: View {
                         .fill(statusColor)
                         .frame(width: 9, height: 9)
 
+                    Text("Local • MacBook Pro")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
                     if snapshot.lmStudioReachable, let model {
                         Text(model.displayName)
                             .font(.system(size: 13, weight: .bold))
@@ -136,7 +188,6 @@ struct LMStudioStatusWidgetEntryView: View {
             .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
         .padding(0)
-        .containerBackground(Color.black, for: .widget)
     }
 
     private func promptProgressLabel(for model: LMModelStatus) -> String {
@@ -213,8 +264,8 @@ struct LMStudioStatusWidget: Widget {
             LMStudioStatusWidgetEntryView(entry: entry)
         }
         .configurationDisplayName(displayName)
-        .description("Shows loaded model and current LM Studio inference state.")
-        .supportedFamilies([.systemSmall])
+        .description("Shows local LM Studio status; the medium widget also shows the neural MacBook.")
+        .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
 

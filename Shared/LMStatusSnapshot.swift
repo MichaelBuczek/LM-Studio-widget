@@ -1,5 +1,16 @@
 import Foundation
 
+// Keep the original per-host schema; an optional second host preserves old caches.
+struct LMStatusDashboard: Codable, Equatable {
+    let local: LMStatusSnapshot
+    let neural: LMStatusSnapshot?
+    var neuralTarget: String? = nil
+
+    static var placeholder: LMStatusDashboard {
+        .init(local: .placeholder, neural: .placeholder)
+    }
+}
+
 struct LMStatusSnapshot: Codable, Equatable {
     let updatedAt: Date
     let lmStudioReachable: Bool
@@ -54,7 +65,7 @@ struct LMStatusSnapshot: Codable, Equatable {
     // Used to avoid unnecessary widget reload calls.
     var contentFingerprint: String {
         let modelPart = models.map {
-            "\($0.modelKey)|\($0.status)|\($0.queued)|\($0.contextLength)|\($0.maxContextLength)|\($0.parallel)|\($0.promptProgressPercent ?? -1)|\($0.format ?? "")"
+            "\($0.modelKey)|\($0.status)|\($0.queued ?? -1)|\($0.contextLength ?? -1)|\($0.maxContextLength ?? -1)|\($0.parallel)|\($0.promptProgressPercent ?? -1)|\($0.format ?? "")"
         }
             .joined(separator: ";")
         let memoryPart = "\(memory?.pressure ?? "")|\(memory?.freePercent ?? -1)"
@@ -66,9 +77,9 @@ struct LMModelStatus: Codable, Equatable {
     let modelKey: String
     let displayName: String
     let status: String
-    let queued: Int
-    let contextLength: Int
-    let maxContextLength: Int
+    let queued: Int?
+    let contextLength: Int?
+    let maxContextLength: Int?
     let parallel: Int
     let promptProgressPercent: Int?
     let format: String?
@@ -81,4 +92,19 @@ struct LMModelStatus: Codable, Equatable {
 struct MemoryStatus: Codable, Equatable {
     let pressure: String
     let freePercent: Int?
+}
+
+extension LMModelStatus {
+    // lms reports the configured window, not live KV/token occupancy.
+    var contextFraction: Double? {
+        guard let contextLength, let maxContextLength, maxContextLength > 0, contextLength > 0 else { return nil }
+        return min(1, Double(contextLength) / Double(maxContextLength))
+    }
+
+    var contextLabel: String {
+        guard let contextLength, let maxContextLength, contextLength > 0, maxContextLength > 0 else { return "Unknown" }
+        return "\(contextLength.formatted()) / \(maxContextLength.formatted())"
+    }
+
+    var queueLabel: String { queued.map { String($0) } ?? "Unknown" }
 }

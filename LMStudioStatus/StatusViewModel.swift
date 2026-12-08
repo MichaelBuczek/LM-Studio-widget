@@ -1,9 +1,14 @@
 import Foundation
+import Combine
 import WidgetKit
 
 @MainActor
 final class StatusViewModel: ObservableObject {
-    @Published var snapshot: LMStatusSnapshot
+    @Published private(set) var dashboard: LMStatusDashboard
+    @Published private(set) var neuralTarget: String
+    @Published private(set) var cacheError: String?
+    var snapshot: LMStatusSnapshot { dashboard.local }
+    private var refreshing = false
     @Published var controlStatus: String?
     @Published var isControlRunning = false
 
@@ -12,7 +17,14 @@ final class StatusViewModel: ObservableObject {
     private var pollTask: Task<Void, Never>?
 
     init() {
-        snapshot = cacheStore.read() ?? .unavailable(error: "No cached LM Studio status yet")
+        let target = UserDefaults.standard.string(forKey: "neuralSSHTarget") ?? ""
+        neuralTarget = target
+        let cached = cacheStore.read()
+        dashboard = .init(
+            local: cached?.local ?? .unavailable(error: "No cached LM Studio status yet"),
+            neural: cached?.neuralTarget == target ? cached?.neural : nil,
+            neuralTarget: target.isEmpty ? nil : target
+        )
     }
 
     func startPolling(intervalSeconds: UInt64 = 5) {
@@ -22,7 +34,7 @@ final class StatusViewModel: ObservableObject {
             await refreshOnce()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: intervalSeconds * 1_000_000_000)
-                await refreshOnce()
+                if !Task.isCancelled { await refreshOnce() }
             }
         }
     }
@@ -32,18 +44,50 @@ final class StatusViewModel: ObservableObject {
         pollTask = nil
     }
 
-    func refreshOnce() async {
-        let next = await collector.collect()
-
-        snapshot = next
-
-        do {
-            try cacheStore.write(next)
-        } catch {
-            snapshot = .unavailable(error: "Failed to write cache: \(error.localizedDescription)")
+    func configureNeural(_ target: String) async {
+        let target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard target.isEmpty || LMStatusCollector.validSSHTarget(target) else {
+            controlStatus = "Use an SSH alias or user@hostname."
+            return
         }
+        neuralTarget = target
+        UserDefaults.standard.set(target, forKey: "neuralSSHTarget")
+        dashboard = .init(local: snapshot, neural: nil, neuralTarget: target.isEmpty ? nil : target)
+        // Invalidate old host data immediately, even if a poll is in flight.
+        persistDashboard()
+        await refreshOnce()
+    }
 
-        // Always request refresh so stale "offline" timeline entries are replaced quickly.
+    func refreshOnce() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        let target = neuralTarget
+        async let local = collector.collect()
+        async let neural = collectNeural(target)
+        let nextLocal = await local
+        // Update the local view without waiting for the remote connection.
+        dashboard = .init(local: nextLocal, neural: dashboard.neural, neuralTarget: dashboard.neuralTarget)
+        let nextNeural = await neural
+        guard !Task.isCancelled else { return }
+        if target == neuralTarget {
+            dashboard = .init(local: nextLocal, neural: nextNeural, neuralTarget: target.isEmpty ? nil : target)
+        }
+        persistDashboard()
+    }
+
+    private func collectNeural(_ target: String) async -> LMStatusSnapshot? {
+        guard !target.isEmpty else { return nil }
+        return await LMStatusCollector(sshTarget: target).collect()
+    }
+
+    private func persistDashboard() {
+        do {
+            try cacheStore.write(dashboard)
+            cacheError = nil
+        } catch {
+            cacheError = "Failed to write widget cache: \(error.localizedDescription)"
+        }
         WidgetCenter.shared.reloadAllTimelines()
     }
 
@@ -105,11 +149,11 @@ final class StatusViewModel: ObservableObject {
         if model.contextLength == 65_536 {
             parts.append("64k context active")
         } else {
-            parts.append("context is \(model.contextLength)")
+            parts.append("configured context \(model.contextLength.map { String($0) } ?? "unknown")")
         }
 
         parts.append("status \(StatusPresentation.label(for: model.status).lowercased())")
-        parts.append("queued \(model.queued)")
+        parts.append("queued \(model.queueLabel)")
 
         if let format = model.format, format.lowercased() == "mlx", model.parallel > 1 {
             parts.append("MLX + parallel \(model.parallel): use one request at a time for best stability")
@@ -128,10 +172,10 @@ final class StatusViewModel: ObservableObject {
         return grouped.values.flatMap { models -> [String] in
             guard models.count > 1 else { return [] }
             let keep = models.sorted {
-                if $0.contextLength != $1.contextLength {
-                    return $0.contextLength > $1.contextLength
+                if ($0.contextLength ?? 0) != ($1.contextLength ?? 0) {
+                    return ($0.contextLength ?? 0) > ($1.contextLength ?? 0)
                 }
-                return $0.maxContextLength > $1.maxContextLength
+                return ($0.maxContextLength ?? 0) > ($1.maxContextLength ?? 0)
             }.first?.modelKey
             return models
                 .map(\.modelKey)

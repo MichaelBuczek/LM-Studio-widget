@@ -48,7 +48,7 @@ struct StatusCacheStore {
     let appGroupID: String?
     private let defaultsCacheKey = "lmstudio-status-snapshot-v2"
 
-    func write(_ snapshot: LMStatusSnapshot) throws {
+    func write(_ snapshot: LMStatusDashboard) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(snapshot)
@@ -66,11 +66,11 @@ struct StatusCacheStore {
         }
     }
 
-    func read() -> LMStatusSnapshot? {
+    func read() -> LMStatusDashboard? {
         readWithDiagnostics().snapshot
     }
 
-    func readWithDiagnostics(now: Date = Date()) -> (snapshot: LMStatusSnapshot?, diagnostics: StatusCacheDiagnostics) {
+    func readWithDiagnostics(now: Date = Date()) -> (snapshot: LMStatusDashboard?, diagnostics: StatusCacheDiagnostics) {
         if let defaultsResult = readFromSharedDefaults(now: now) {
             return defaultsResult
         }
@@ -83,7 +83,7 @@ struct StatusCacheStore {
         }
 
         let fm = FileManager.default
-        var bestSnapshot: LMStatusSnapshot?
+        var bestSnapshot: LMStatusDashboard?
         var bestDiagnostics: StatusCacheDiagnostics?
         var firstObservedDiagnostics: StatusCacheDiagnostics?
 
@@ -124,7 +124,7 @@ struct StatusCacheStore {
 
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            if let decoded = try? decoder.decode(LMStatusSnapshot.self, from: data) {
+            if let decoded = try? decoder.decode(LMStatusDashboard.self, from: data) {
                 let diagnostics = StatusCacheDiagnostics(
                     appGroupID: appGroupID,
                     containerPath: candidate.containerURL?.path,
@@ -132,11 +132,11 @@ struct StatusCacheStore {
                     fileExists: true,
                     fileSize: data.count,
                     decodeMode: "strict",
-                    snapshotReachable: decoded.lmStudioReachable,
-                    ageSeconds: max(0, Int(now.timeIntervalSince(decoded.updatedAt))),
+                    snapshotReachable: decoded.local.lmStudioReachable,
+                    ageSeconds: max(0, Int(now.timeIntervalSince(decoded.local.updatedAt))),
                     error: nil
                 )
-                if bestSnapshot == nil || decoded.updatedAt > bestSnapshot!.updatedAt {
+                if bestSnapshot == nil || decoded.local.updatedAt > bestSnapshot!.local.updatedAt {
                     bestSnapshot = decoded
                     bestDiagnostics = diagnostics
                 }
@@ -151,11 +151,11 @@ struct StatusCacheStore {
                     fileExists: true,
                     fileSize: data.count,
                     decodeMode: "fallback",
-                    snapshotReachable: fallback.lmStudioReachable,
-                    ageSeconds: max(0, Int(now.timeIntervalSince(fallback.updatedAt))),
+                    snapshotReachable: fallback.local.lmStudioReachable,
+                    ageSeconds: max(0, Int(now.timeIntervalSince(fallback.local.updatedAt))),
                     error: nil
                 )
-                if bestSnapshot == nil || fallback.updatedAt > bestSnapshot!.updatedAt {
+                if bestSnapshot == nil || fallback.local.updatedAt > bestSnapshot!.local.updatedAt {
                     bestSnapshot = fallback
                     bestDiagnostics = diagnostics
                 }
@@ -173,14 +173,14 @@ struct StatusCacheStore {
         return (nil, .unavailable(appGroupID: appGroupID, error: "No cache locations available"))
     }
 
-    private func readFromSharedDefaults(now: Date) -> (snapshot: LMStatusSnapshot?, diagnostics: StatusCacheDiagnostics)? {
+    private func readFromSharedDefaults(now: Date) -> (snapshot: LMStatusDashboard?, diagnostics: StatusCacheDiagnostics)? {
         guard let defaults = sharedDefaults(), let data = defaults.data(forKey: defaultsCacheKey) else {
             return nil
         }
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        if let decoded = try? decoder.decode(LMStatusSnapshot.self, from: data) {
+        if let decoded = try? decoder.decode(LMStatusDashboard.self, from: data) {
             let diag = StatusCacheDiagnostics(
                 appGroupID: appGroupID,
                 containerPath: "UserDefaults",
@@ -188,8 +188,8 @@ struct StatusCacheStore {
                 fileExists: true,
                 fileSize: data.count,
                 decodeMode: "defaults",
-                snapshotReachable: decoded.lmStudioReachable,
-                ageSeconds: max(0, Int(now.timeIntervalSince(decoded.updatedAt))),
+                snapshotReachable: decoded.local.lmStudioReachable,
+                ageSeconds: max(0, Int(now.timeIntervalSince(decoded.local.updatedAt))),
                 error: nil
             )
             return (decoded, diag)
@@ -203,8 +203,8 @@ struct StatusCacheStore {
                 fileExists: true,
                 fileSize: data.count,
                 decodeMode: "defaults-fallback",
-                snapshotReachable: fallback.lmStudioReachable,
-                ageSeconds: max(0, Int(now.timeIntervalSince(fallback.updatedAt))),
+                snapshotReachable: fallback.local.lmStudioReachable,
+                ageSeconds: max(0, Int(now.timeIntervalSince(fallback.local.updatedAt))),
                 error: nil
             )
             return (fallback, diag)
@@ -224,8 +224,13 @@ struct StatusCacheStore {
         return (nil, diag)
     }
 
-    private func fallbackParse(_ data: Data) -> LMStatusSnapshot? {
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+    private func fallbackParse(_ data: Data) -> LMStatusDashboard? {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let legacy = try? decoder.decode(LMStatusSnapshot.self, from: data) {
+            return .init(local: legacy, neural: nil)
+        }
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], root["lmStudioReachable"] != nil else {
             return nil
         }
 
@@ -251,9 +256,9 @@ struct StatusCacheStore {
                     modelKey: $0["modelKey"] as? String ?? "unknown",
                     displayName: $0["displayName"] as? String ?? "Unknown",
                     status: $0["status"] as? String ?? "unknown",
-                    queued: $0["queued"] as? Int ?? 0,
-                    contextLength: $0["contextLength"] as? Int ?? 0,
-                    maxContextLength: $0["maxContextLength"] as? Int ?? 0,
+                    queued: $0["queued"] as? Int,
+                    contextLength: $0["contextLength"] as? Int,
+                    maxContextLength: $0["maxContextLength"] as? Int,
                     parallel: $0["parallel"] as? Int ?? 0,
                     promptProgressPercent: $0["promptProgressPercent"] as? Int,
                     format: $0["format"] as? String,
@@ -267,14 +272,14 @@ struct StatusCacheStore {
             models = []
         }
 
-        return LMStatusSnapshot(
+        return .init(local: LMStatusSnapshot(
             updatedAt: updatedAt,
             lmStudioReachable: reachable,
             models: models,
             primaryModel: primaryModel,
             memory: memory,
             error: error
-        )
+        ), neural: nil)
     }
 
     private func parseDate(_ string: String?) -> Date? {
